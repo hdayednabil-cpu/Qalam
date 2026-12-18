@@ -269,8 +269,17 @@ export async function submitHomework(db: DB, user: CurrentUser, homeworkId: stri
 
 export async function markInProgress(db: DB, user: CurrentUser, homeworkId: string) {
   const h = await db.query.homework.findFirst({ where: eq(s.homework.id, homeworkId) });
-  if (!h || user.studentId !== h.studentId) throw new Forbidden();
-  if (h.status === "assigned") await db.update(s.homework).set({ status: "in_progress" }).where(eq(s.homework.id, homeworkId));
+  if (!h || user.role !== "student" || user.studentId !== h.studentId || user.tutorId !== h.tutorId) throw new Forbidden();
+  // A submission can commit after the read above. Only transition a homework
+  // that is still assigned at write time; never overwrite a newer status.
+  if (h.status === "assigned") {
+    await db.update(s.homework).set({ status: "in_progress" }).where(and(
+      eq(s.homework.id, homeworkId),
+      eq(s.homework.studentId, user.studentId),
+      eq(s.homework.tutorId, user.tutorId),
+      eq(s.homework.status, "assigned"),
+    ));
+  }
 }
 
 export class ReviewConflict extends Error {}

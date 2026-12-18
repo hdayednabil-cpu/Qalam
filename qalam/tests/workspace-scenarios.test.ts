@@ -5,7 +5,7 @@ import { seed } from "@/db/seed";
 import * as s from "@/db/schema";
 import type { CurrentUser } from "@/lib/auth";
 import { getWorkspace, getHomeworkDetail, getSession, unreadNotifications } from "@/lib/queries";
-import { assignHomework, submitHomework, reviewSubmission, createSession, rescheduleSession, setSessionStatus, generateUpcomingSessions, logSession, createAssessment, setRevisionStatus, recordResult, createStudent } from "@/lib/mutations";
+import { assignHomework, markInProgress, submitHomework, reviewSubmission, createSession, rescheduleSession, setSessionStatus, generateUpcomingSessions, logSession, createAssessment, setRevisionStatus, recordResult, createStudent } from "@/lib/mutations";
 import { addDaysKey, todayKey } from "@/lib/dates";
 import { newId } from "@/lib/ids";
 import { mobileNavigation, routeMatches, workspaceLabel } from "@/lib/navigation";
@@ -97,6 +97,42 @@ describe("complete learning stories", () => {
     expect(detail.view.status).toBe("submitted");
     expect(detail.homework.submissions[0].comment).toBe("I divided both sides by three.");
     await review(hw, id, "approve");
+  });
+  it("lets only the assigned student start homework and keeps repeated starts harmless", async () => {
+    const hw = await homework();
+    const other = await context("chris");
+    await expect(markInProgress(db, other, hw)).rejects.toThrow("Forbidden");
+    await expect(markInProgress(db, parent, hw)).rejects.toThrow("Forbidden");
+    await expect(markInProgress(db, tutor, hw)).rejects.toThrow("Forbidden");
+    expect((await getHomeworkDetail(db, student, hw))!.view.status).toBe("assigned");
+    await markInProgress(db, student, hw);
+    await markInProgress(db, student, hw);
+    expect((await getHomeworkDetail(db, student, hw))!.view.status).toBe("in_progress");
+  });
+  it("does not let a delayed start action overwrite an already submitted homework", async () => {
+    const hw = await homework();
+    const stale = await db.query.homework.findFirst({ where: eq(s.homework.id, hw) });
+    expect(stale?.status).toBe("assigned");
+    const sub = await submitHomework(db, student, hw, [], "Completed attempt");
+
+    // Replay the read that a start request could have completed before the
+    // submission committed. Only that read is stale; writes use the real test DB.
+    const lookup = vi.spyOn(db.query.homework, "findFirst").mockReturnValueOnce(
+      Promise.resolve(stale) as unknown as ReturnType<typeof db.query.homework.findFirst>,
+    );
+    try {
+      await markInProgress(db, student, hw);
+    } finally {
+      lookup.mockRestore();
+    }
+
+    for (const user of [student, parent, tutor]) {
+      const detail = (await getHomeworkDetail(db, user, hw))!;
+      expect(detail.view.status).toBe("submitted");
+      expect(detail.view.latestSubmission?.id).toBe(sub);
+    }
+    await review(hw, sub, "approve");
+    expect((await getHomeworkDetail(db, parent, hw))!.view.status).toBe("completed");
   });
   it("serializes two submission clicks into one persisted version", async () => {
     const hw = await homework();
